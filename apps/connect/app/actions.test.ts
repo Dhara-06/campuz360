@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@campuz360/auth/server', () => ({
+  getUser: mocks.getActiveUser,
   getActiveUser: mocks.getActiveUser,
   getUserPermissions: mocks.getUserPermissions,
   createClient: mocks.createClient,
