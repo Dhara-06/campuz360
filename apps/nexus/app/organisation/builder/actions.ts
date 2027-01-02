@@ -14,7 +14,6 @@ import {
   type OrgBuilderErrorCode,
   type OrgBuilderSuccessCode,
 } from '@/lib/organisation-schemas';
-import { recordAudit } from '@/lib/record-audit';
 
 const REDIRECT_PATH = '/organisation/builder';
 const BUILDER_REVALIDATE_PATH = '/nexus/organisation/builder';
@@ -77,7 +76,7 @@ export async function createDepartmentAction(formData: FormData): Promise<void> 
 }
 
 export async function updateDepartmentAction(formData: FormData): Promise<void> {
-  const { userId, campus } = await requireManagerWithCampus();
+  await requireManagerWithCampus();
   const parsed = departmentUpdateSchema.safeParse({
     departmentId: String(formData.get('departmentId') ?? ''),
     code: String(formData.get('code') ?? ''),
@@ -90,34 +89,30 @@ export async function updateDepartmentAction(formData: FormData): Promise<void> 
 
   const supabase = await createClient();
   const { departmentId, code, name, description, departmentType, hasStudents } = parsed.data;
-  const { data: updated, error } = await supabase
-    .from('departments')
-    .update({ code, name, description, department_type: departmentType, has_students: hasStudents, updated_by: userId, updated_at: new Date().toISOString() })
-    .eq('id', departmentId).eq('campus_id', campus.id).select('id').maybeSingle();
+  const { error } = await supabase.rpc('update_department', {
+    p_department_id: departmentId,
+    p_code: code,
+    p_name: name,
+    p_description: description,
+    p_department_type: departmentType,
+    p_has_students: hasStudents,
+  });
   if (error) fail(mapDbError(error));
-  if (!updated) fail('department_not_found');
-
-  const { error: auditError } = await recordAudit(supabase, userId, null, 'department.update', { campusId: campus.id, departmentId, code, name, departmentType, hasStudents });
-  if (auditError) fail('audit_failed');
   succeed('department_updated');
 }
 
 export async function setDepartmentStatusAction(formData: FormData): Promise<void> {
-  const { userId, campus } = await requireManagerWithCampus();
+  await requireManagerWithCampus();
   const parsed = departmentStatusSchema.safeParse({ departmentId: String(formData.get('departmentId') ?? ''), status: String(formData.get('status') ?? '') });
   if (!parsed.success) fail('invalid_input');
 
   const supabase = await createClient();
   const { departmentId, status } = parsed.data;
-  const { data: updated, error } = await supabase
-    .from('departments')
-    .update({ status, updated_by: userId, updated_at: new Date().toISOString() })
-    .eq('id', departmentId).eq('campus_id', campus.id).select('id').maybeSingle();
+  const { error } = await supabase.rpc('set_department_status', {
+    p_department_id: departmentId,
+    p_status: status,
+  });
   if (error) fail(mapDbError(error));
-  if (!updated) fail('department_not_found');
-
-  const { error: auditError } = await recordAudit(supabase, userId, null, status === 'inactive' ? 'department.deactivate' : 'department.restore', { campusId: campus.id, departmentId, status });
-  if (auditError) fail('audit_failed');
   succeed(status === 'inactive' ? 'department_deactivated' : 'department_restored');
 }
 

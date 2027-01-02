@@ -411,6 +411,37 @@ where lower(c.code) = 'main'
     where cm.campus_id = c.id and cm.user_id = p.id and cm.valid_to is null
   );
 
+create or replace function public.enroll_profile_in_default_campus()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.is_active then
+    insert into public.campus_memberships (campus_id, user_id, is_primary)
+    select c.id, new.id, true
+    from public.campuses c
+    where lower(c.code) = 'main'
+      and c.is_active = true
+      and not exists (
+        select 1 from public.campus_memberships cm
+        where cm.user_id = new.id and cm.valid_to is null
+      )
+    limit 1
+    on conflict do nothing;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.enroll_profile_in_default_campus() from public, anon, authenticated;
+
+drop trigger if exists trg_enroll_profile_in_default_campus on public.profiles;
+create trigger trg_enroll_profile_in_default_campus
+  after insert on public.profiles
+  for each row execute function public.enroll_profile_in_default_campus();
+
 insert into public.permissions (key, description)
 values ('organisation.manage', 'Manage canonical campus and organisational hierarchy.')
 on conflict (key) do nothing;
@@ -663,9 +694,135 @@ begin
 end;
 $$;
 
+create or replace function public.update_department(
+  p_department_id uuid,
+  p_code text,
+  p_name text,
+  p_description text,
+  p_department_type text,
+  p_has_students boolean
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_actor_id uuid := auth.uid();
+  v_campus_id uuid;
+  v_dept_id uuid;
+begin
+  if v_actor_id is null or not public.has_permission(v_actor_id, 'organisation.manage') then
+    raise exception 'Permission denied.' using errcode = '42501';
+  end if;
+
+  select cm.campus_id into v_campus_id
+  from public.campus_memberships cm
+  join public.campuses c on c.id = cm.campus_id and c.is_active = true
+  where cm.user_id = v_actor_id and cm.valid_to is null
+  order by cm.is_primary desc
+  limit 1;
+
+  if v_campus_id is null then
+    raise exception 'No active campus membership.' using errcode = '22023';
+  end if;
+
+  update public.departments
+  set
+    code = p_code,
+    name = p_name,
+    description = coalesce(p_description, ''),
+    department_type = p_department_type,
+    has_students = p_has_students,
+    updated_by = v_actor_id,
+    updated_at = now()
+  where id = p_department_id and campus_id = v_campus_id
+  returning id into v_dept_id;
+
+  if v_dept_id is null then
+    raise exception 'Department not found in campus.' using errcode = 'P0002';
+  end if;
+
+  insert into public.audit_events (actor_id, target_id, action, meta)
+  values (
+    v_actor_id,
+    null,
+    'department.update',
+    jsonb_build_object(
+      'campusId', v_campus_id,
+      'departmentId', v_dept_id,
+      'code', p_code,
+      'name', p_name,
+      'departmentType', p_department_type,
+      'hasStudents', p_has_students
+    )
+  );
+
+  return v_dept_id;
+end;
+$$;
+
+create or replace function public.set_department_status(
+  p_department_id uuid,
+  p_status text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_actor_id uuid := auth.uid();
+  v_campus_id uuid;
+  v_dept_id uuid;
+begin
+  if v_actor_id is null or not public.has_permission(v_actor_id, 'organisation.manage') then
+    raise exception 'Permission denied.' using errcode = '42501';
+  end if;
+
+  if p_status not in ('active', 'inactive') then
+    raise exception 'Invalid department status.' using errcode = '23514';
+  end if;
+
+  select cm.campus_id into v_campus_id
+  from public.campus_memberships cm
+  join public.campuses c on c.id = cm.campus_id and c.is_active = true
+  where cm.user_id = v_actor_id and cm.valid_to is null
+  order by cm.is_primary desc
+  limit 1;
+
+  if v_campus_id is null then
+    raise exception 'No active campus membership.' using errcode = '22023';
+  end if;
+
+  update public.departments
+  set status = p_status, updated_by = v_actor_id, updated_at = now()
+  where id = p_department_id and campus_id = v_campus_id
+  returning id into v_dept_id;
+
+  if v_dept_id is null then
+    raise exception 'Department not found in campus.' using errcode = 'P0002';
+  end if;
+
+  insert into public.audit_events (actor_id, target_id, action, meta)
+  values (
+    v_actor_id,
+    null,
+    case when p_status = 'inactive' then 'department.deactivate' else 'department.restore' end,
+    jsonb_build_object('campusId', v_campus_id, 'departmentId', v_dept_id, 'status', p_status)
+  );
+
+  return v_dept_id;
+end;
+$$;
+
 revoke all on function public.create_department_with_edge(text, text, text, text, boolean, text, uuid) from public, anon;
+revoke all on function public.update_department(uuid, text, text, text, text, boolean) from public, anon;
+revoke all on function public.set_department_status(uuid, text) from public, anon;
 revoke all on function public.update_department_reporting_parent(uuid, text, uuid) from public, anon;
 revoke all on function public.assign_department_primary_hod(uuid, uuid) from public, anon;
 grant execute on function public.create_department_with_edge(text, text, text, text, boolean, text, uuid) to authenticated;
+grant execute on function public.update_department(uuid, text, text, text, text, boolean) to authenticated;
+grant execute on function public.set_department_status(uuid, text) to authenticated;
 grant execute on function public.update_department_reporting_parent(uuid, text, uuid) to authenticated;
 grant execute on function public.assign_department_primary_hod(uuid, uuid) to authenticated;

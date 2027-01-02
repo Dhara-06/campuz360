@@ -7,14 +7,12 @@ const mocks = vi.hoisted(() => ({
   revalidatePath: vi.fn(),
   requireOrganisationManager: vi.fn(),
   createClient: vi.fn(),
-  recordAudit: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock('@/lib/organisation-queries', () => ({ requireOrganisationManager: mocks.requireOrganisationManager }));
 vi.mock('@campuz360/auth/server', () => ({ createClient: mocks.createClient }));
-vi.mock('@/lib/record-audit', () => ({ recordAudit: mocks.recordAudit }));
 
 import {
   assignPrimaryHodAction,
@@ -22,6 +20,7 @@ import {
   saveNodePositionAction,
   saveReportingParentAction,
   setDepartmentStatusAction,
+  updateDepartmentAction,
 } from './actions';
 
 const CAMPUS = { id: '11111111-1111-4111-8111-111111111111', code: 'MAIN', name: 'Main Campus' };
@@ -40,7 +39,6 @@ describe('organisation builder server actions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.requireOrganisationManager.mockResolvedValue({ userId: ACTOR_ID, campus: CAMPUS });
-    mocks.recordAudit.mockResolvedValue({ error: null });
   });
 
   it('blocks unauthorised actors before calling the database', async () => {
@@ -80,6 +78,25 @@ describe('organisation builder server actions', () => {
     ).rejects.toThrow(/REDIRECT:\/organisation\/builder\?error=duplicate_department&flash=/);
   });
 
+  it('updates department details and audit atomically via security-definer RPC', async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: DEPT_A, error: null });
+    mocks.createClient.mockResolvedValue({ rpc });
+
+    await expect(
+      updateDepartmentAction(
+        makeForm({ departmentId: DEPT_A, code: 'lib', name: 'Central Library', description: 'Main library', departmentType: 'support' }),
+      ),
+    ).rejects.toThrow(/REDIRECT:\/organisation\/builder\?success=department_updated&flash=/);
+    expect(rpc).toHaveBeenCalledWith('update_department', {
+      p_department_id: DEPT_A,
+      p_code: 'LIB',
+      p_name: 'Central Library',
+      p_description: 'Main library',
+      p_department_type: 'support',
+      p_has_students: false,
+    });
+  });
+
   it('updates reporting parent atomically and surfaces cycle errors (23514)', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { code: '23514', message: 'Reporting hierarchy cycle detected.' } });
     mocks.createClient.mockResolvedValue({ rpc });
@@ -104,18 +121,19 @@ describe('organisation builder server actions', () => {
     expect(rpc).toHaveBeenCalledWith('assign_department_primary_hod', { p_department_id: DEPT_A, p_user_id: TARGET_USER });
   });
 
-  it('soft-deactivates departments, reuses recordAudit, and surfaces audit write errors', async () => {
-    mocks.createClient.mockResolvedValue({
-      from: () => ({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: DEPT_A }, error: null }) }) }) }) }) }),
-    });
+  it('soft-deactivates departments and audits atomically via RPC, mapping P0002 errors', async () => {
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({ data: DEPT_A, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0002', message: 'Department not found in campus.' } });
+    mocks.createClient.mockResolvedValue({ rpc });
+
     await expect(setDepartmentStatusAction(makeForm({ departmentId: DEPT_A, status: 'inactive' }))).rejects.toThrow(
       /REDIRECT:\/organisation\/builder\?success=department_deactivated&flash=/,
     );
-    expect(mocks.recordAudit).toHaveBeenCalledWith(expect.anything(), ACTOR_ID, null, 'department.deactivate', { campusId: CAMPUS.id, departmentId: DEPT_A, status: 'inactive' });
+    expect(rpc).toHaveBeenCalledWith('set_department_status', { p_department_id: DEPT_A, p_status: 'inactive' });
 
-    mocks.recordAudit.mockResolvedValueOnce({ error: { code: '42501', message: 'audit denied' } });
     await expect(setDepartmentStatusAction(makeForm({ departmentId: DEPT_A, status: 'inactive' }))).rejects.toThrow(
-      /REDIRECT:\/organisation\/builder\?error=audit_failed&flash=/,
+      /REDIRECT:\/organisation\/builder\?error=department_not_found&flash=/,
     );
   });
 
