@@ -104,6 +104,28 @@ create unique index if not exists user_roles_active_class_incharge_uidx
   on public.user_roles (scope_id)
   where scope_type = 'class' and effective_to is null;
 
+-- Respect effective dates when resolving active role permissions (existing grants start null)
+create or replace function public.get_user_permissions(p_user_id uuid)
+returns text[]
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(array_agg(distinct p.key), '{}'::text[])
+  from public.user_roles ur
+  join public.role_permissions rp on rp.role_id = ur.role_id
+  join public.permissions p on p.id = rp.permission_id
+  join public.profiles pr on pr.id = ur.user_id
+  where ur.user_id = p_user_id
+    and pr.is_active = true
+    and ur.effective_from <= now()
+    and ur.effective_to is null;
+$$;
+
+revoke execute on function public.get_user_permissions(uuid) from public, anon;
+grant execute on function public.get_user_permissions(uuid) to authenticated;
+
 -- 4. Seed AUT-06 class management permission and teacher role rows
 insert into public.permissions (key, description)
 values ('classes.manage', 'Create, update, and deactivate classes in student-facing departments.')
@@ -138,18 +160,15 @@ as $$
       and public.user_belongs_to_campus(p_user_id, d.campus_id)
       and (
         public.has_permission(p_user_id, 'organisation.manage')
-        or (
-          public.has_permission(p_user_id, 'classes.manage')
-          and exists (
-            select 1
-            from public.department_leadership_assignments dla
-            where dla.campus_id = d.campus_id
-              and dla.department_id = d.id
-              and dla.user_id = p_user_id
-              and dla.role_key = 'hod'
-              and dla.is_primary = true
-              and dla.effective_to is null
-          )
+        or exists (
+          select 1
+          from public.department_leadership_assignments dla
+          where dla.campus_id = d.campus_id
+            and dla.department_id = d.id
+            and dla.user_id = p_user_id
+            and dla.role_key = 'hod'
+            and dla.is_primary = true
+            and dla.effective_to is null
         )
       )
   );
@@ -170,6 +189,7 @@ as $$
         join public.roles r on r.id = ur.role_id
         where ur.user_id = p_user_id
           and r.key in ('professor', 'hod')
+          and ur.effective_from <= now()
           and ur.effective_to is null
       )
       or exists (
@@ -195,7 +215,15 @@ as $$
   where public.user_belongs_to_campus(auth.uid(), p_campus_id)
     and (
       public.has_permission(auth.uid(), 'organisation.manage')
-      or public.has_permission(auth.uid(), 'classes.manage')
+      or exists (
+        select 1
+        from public.department_leadership_assignments dla
+        where dla.campus_id = p_campus_id
+          and dla.user_id = auth.uid()
+          and dla.role_key = 'hod'
+          and dla.is_primary = true
+          and dla.effective_to is null
+      )
     )
     and public.is_eligible_class_incharge(p.id, p_campus_id)
   order by 2, 3;

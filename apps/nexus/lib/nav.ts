@@ -17,7 +17,7 @@ export function nexusNav(
   const isAdmin = permissions.includes('nexus.admin');
   const canAudit = isAdmin || permissions.includes('nexus.audit');
   const canManageOrg = canManageOrganisation || permissions.includes('organisation.manage');
-  const canManageClasses = canManageOrg || (permissions.includes('classes.manage') && hasActiveHodDepartment);
+  const canManageClasses = canManageOrg || hasActiveHodDepartment;
 
   return [
     ...NEXUS_BASE_NAV,

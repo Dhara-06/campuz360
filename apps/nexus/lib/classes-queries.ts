@@ -1,13 +1,10 @@
 import { redirect } from 'next/navigation';
 import { createClient, getUser } from '@campuz360/auth/server';
-import type { AutPermissionCode } from '@campuz360/contracts';
 import type { CampusRecord } from './organisation-graph';
 import { ORGANISATION_MANAGE_PERMISSION, resolveActorCampus } from './organisation-queries';
 import type { DepartmentStatus } from './organisation-schemas';
 import type { ClassFilters } from './classes-schemas';
 import { unwrapRelation } from './roles';
-
-export const CLASSES_MANAGE_PERMISSION: AutPermissionCode = 'classes.manage';
 
 export interface ClassDepartmentOption {
   id: string;
@@ -74,13 +71,14 @@ export async function requireClassManagerScope(): Promise<ClassManagerScope> {
   const user = await getUser();
   if (!user) redirect('/login');
   const supabase = await createClient();
-  const [{ data: canManageOrg }, { data: canManageClasses }, campus] = await Promise.all([
+  const [{ data: canManageOrg }, campus] = await Promise.all([
     supabase.rpc('has_permission', { p_user_id: user.id, p_permission: ORGANISATION_MANAGE_PERMISSION }),
-    supabase.rpc('has_permission', { p_user_id: user.id, p_permission: CLASSES_MANAGE_PERMISSION }),
     resolveActorCampus(user.id),
   ]);
-  if (!canManageOrg && !canManageClasses) redirect('/');
-  if (!campus) return { userId: user.id, campus: null, isCampusWide: Boolean(canManageOrg), allowedDepartmentIds: [] };
+  if (!campus) {
+    if (!canManageOrg) redirect('/');
+    return { userId: user.id, campus: null, isCampusWide: true, allowedDepartmentIds: [] };
+  }
   if (canManageOrg) return { userId: user.id, campus, isCampusWide: true, allowedDepartmentIds: [] };
 
   const { data: hodRows, error } = await supabase

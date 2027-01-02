@@ -49,7 +49,7 @@ export default async function NexusHome({
   const inbox = await loadCampusInboxPreview(user.id);
   const permissionKeys: string[] = permissions;
   const canShowHodClasses =
-    permissionKeys.includes('classes.manage') && !permissionKeys.includes('organisation.manage')
+    permissionKeys.includes('nexus.access') && !permissionKeys.includes('organisation.manage')
       ? await hasActiveHodDepartment(user.id)
       : false;
   const isAdmin = permissions.includes('nexus.admin');

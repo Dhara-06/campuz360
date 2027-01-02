@@ -75,14 +75,14 @@ describe('classes schemas and filters', () => {
     });
   });
 
-  it('shows Classes link only to org managers or HoDs with an active primary department', () => {
+  it('shows Classes link only to org managers or active primary HoDs', () => {
     const hodWithoutDept = nexusNav(['classes.manage']);
     expect(hodWithoutDept.some((i) => i.href === '/nexus/organisation/classes')).toBe(false);
 
-    const hodWithDept = nexusNav(['classes.manage'], false, true);
-    expect(hodWithDept.some((i) => i.href === '/nexus/organisation/classes')).toBe(true);
-    expect(hodWithDept.some((i) => i.href === '/nexus/organisation/builder')).toBe(false);
-    expect(hodWithDept.some((i) => i.href === '/nexus/organisation/people')).toBe(false);
+    const builderHodWithoutRoleGrant = nexusNav(['nexus.access'], false, true);
+    expect(builderHodWithoutRoleGrant.some((i) => i.href === '/nexus/organisation/classes')).toBe(true);
+    expect(builderHodWithoutRoleGrant.some((i) => i.href === '/nexus/organisation/builder')).toBe(false);
+    expect(builderHodWithoutRoleGrant.some((i) => i.href === '/nexus/organisation/people')).toBe(false);
 
     const regularNav = nexusNav(['nexus.access']);
     expect(regularNav.some((i) => i.href === '/nexus/organisation/classes')).toBe(false);
